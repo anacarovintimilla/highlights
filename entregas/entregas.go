@@ -5,59 +5,129 @@ package entregas
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"highlights/inventario"
 	"highlights/proformas"
 )
 
+// Errores centinela del paquete.
 var (
-	contador  = 0
-	entregado = map[string]map[string]int{} // proforma -> código -> unidades
-	guias     = map[string][]string{}       // proforma -> guías emitidas
+	ErrDatoInvalido    = errors.New("entregas: dato inválido")
+	ErrExcedePendiente = errors.New("entregas: excede lo pendiente de entregar")
 )
 
-// RegistrarEntrega despacha unidades a la obra, descuenta el stock y devuelve
-// el número de guía. No permite entregar más de lo cotizado.
-func RegistrarEntrega(numeroProforma, codigo string, unidades int, responsable string) (string, error) {
-	_, _, estado, err := proformas.ConsultarProforma(numeroProforma)
-	if err != nil {
-		return "", err
+// ------------------------------------------------------------ GuiaRemision
+
+// GuiaRemision es el documento que acompaña la mercadería que sale a obra.
+// Implementa dos interfaces:
+//   - inventario.Movimiento (CodigoProducto, VariacionStock): resta stock.
+//   - reportes.Documento   (Numero, Detalle): aparece en el historial.
+type GuiaRemision struct {
+	numero      string
+	proforma    string
+	codigo      string
+	unidades    int
+	responsable string
+}
+
+// NewGuiaRemision crea una guía validando sus datos.
+func NewGuiaRemision(numero, proforma, codigo string, unidades int, responsable string) (*GuiaRemision, error) {
+	responsable = strings.TrimSpace(responsable)
+	if numero == "" || proforma == "" || codigo == "" {
+		return nil, fmt.Errorf("%w: número, proforma y código son obligatorios", ErrDatoInvalido)
 	}
-	if estado != proformas.EstadoAprobada {
-		return "", fmt.Errorf("entregas: la proforma %s no está aprobada", numeroProforma)
+	if unidades <= 0 {
+		return nil, fmt.Errorf("%w: las unidades deben ser > 0", ErrDatoInvalido)
 	}
 	if responsable == "" {
-		return "", errors.New("entregas: indique quién recibe en obra")
+		return nil, fmt.Errorf("%w: indique quién recibe en obra", ErrDatoInvalido)
 	}
-	if unidades <= 0 || unidades > pendiente(numeroProforma, codigo) {
-		return "", fmt.Errorf("entregas: %d unidades de %s exceden lo pendiente (%d)",
-			unidades, codigo, pendiente(numeroProforma, codigo))
+	return &GuiaRemision{numero: numero, proforma: proforma, codigo: codigo,
+		unidades: unidades, responsable: responsable}, nil
+}
+
+// Numero devuelve el número de guía (GR-0001…).
+func (g *GuiaRemision) Numero() string { return g.numero }
+
+// Proforma devuelve el número de proforma a la que pertenece.
+func (g *GuiaRemision) Proforma() string { return g.proforma }
+
+// Unidades devuelve las unidades despachadas.
+func (g *GuiaRemision) Unidades() int { return g.unidades }
+
+// Responsable devuelve quién recibió en obra.
+func (g *GuiaRemision) Responsable() string { return g.responsable }
+
+// CodigoProducto cumple inventario.Movimiento.
+func (g *GuiaRemision) CodigoProducto() string { return g.codigo }
+
+// VariacionStock cumple inventario.Movimiento: una entrega SACA de bodega (negativo).
+func (g *GuiaRemision) VariacionStock() int { return -g.unidades }
+
+// Detalle cumple reportes.Documento.
+func (g *GuiaRemision) Detalle() string {
+	return fmt.Sprintf("Guía     | %s x%d | recibe: %s", g.codigo, g.unidades, g.responsable)
+}
+
+// ---------------------------------------------------------------- Despacho
+
+// Despacho emite las guías. Las guarda en un slice porque importa el orden
+// cronológico de las salidas.
+type Despacho struct {
+	bodega   *inventario.Bodega
+	guias    []*GuiaRemision
+	contador int
+}
+
+// NewDespacho crea el despacho que trabajará sobre una bodega.
+func NewDespacho(bodega *inventario.Bodega) *Despacho {
+	return &Despacho{bodega: bodega}
+}
+
+// Entregar despacha unidades a obra: valida la proforma y lo pendiente,
+// descuenta stock y devuelve la guía. Si algo falla, no queda registrada
+// ninguna guía ni se mueve el stock.
+func (d *Despacho) Entregar(pf *proformas.Proforma, codigo string, unidades int, responsable string) (*GuiaRemision, error) {
+	if pf.Estado() != proformas.Aprobada {
+		return nil, fmt.Errorf("%w: %s está %s", proformas.ErrEstadoInvalido, pf.Numero(), pf.Estado())
 	}
-	if err := inventario.MoverStock(codigo, -unidades); err != nil {
-		return "", err
+	pendiente := pf.Unidades(codigo) - d.Entregado(pf.Numero(), codigo)
+	if unidades > pendiente {
+		return nil, fmt.Errorf("%w: %d de %s, pendiente %d", ErrExcedePendiente, unidades, codigo, pendiente)
 	}
-	if entregado[numeroProforma] == nil {
-		entregado[numeroProforma] = map[string]int{}
+	guia, err := NewGuiaRemision(fmt.Sprintf("GR-%04d", d.contador+1), pf.Numero(), codigo, unidades, responsable)
+	if err != nil {
+		return nil, err
 	}
-	entregado[numeroProforma][codigo] += unidades
-	contador++
-	guia := fmt.Sprintf("GR-%04d", contador)
-	guias[numeroProforma] = append(guias[numeroProforma],
-		fmt.Sprintf("%s | %s x%d | recibe: %s", guia, codigo, unidades, responsable))
+	// La bodega decide si hay stock; si no hay, devuelve *StockInsuficienteError
+	// y aquí solo lo envolvemos con contexto, sin perder el tipo original.
+	if err := d.bodega.Aplicar(guia); err != nil {
+		return nil, fmt.Errorf("entregas: no se emitió la guía para %s: %w", pf.Numero(), err)
+	}
+	d.contador++
+	d.guias = append(d.guias, guia)
 	return guia, nil
 }
 
-// CantidadEntregada devuelve el total de unidades entregadas de un producto.
-func CantidadEntregada(numeroProforma, codigo string) int {
-	return entregado[numeroProforma][codigo]
+// Entregado suma las unidades entregadas de un producto para una proforma.
+func (d *Despacho) Entregado(numeroProforma, codigo string) int {
+	total := 0
+	for _, g := range d.guias {
+		if g.proforma == numeroProforma && g.codigo == codigo {
+			total += g.unidades
+		}
+	}
+	return total
 }
 
-// ListarGuias devuelve las guías de remisión emitidas para una proforma.
-func ListarGuias(numeroProforma string) []string {
-	return guias[numeroProforma]
-}
-
-// pendiente es privada: unidades cotizadas que aún no se despachan.
-func pendiente(numeroProforma, codigo string) int {
-	return proformas.Items(numeroProforma)[codigo] - CantidadEntregada(numeroProforma, codigo)
+// Guias devuelve las guías emitidas para una proforma, en orden.
+func (d *Despacho) Guias(numeroProforma string) []*GuiaRemision {
+	var lista []*GuiaRemision
+	for _, g := range d.guias {
+		if g.proforma == numeroProforma {
+			lista = append(lista, g)
+		}
+	}
+	return lista
 }

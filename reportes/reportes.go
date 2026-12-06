@@ -1,70 +1,62 @@
-// Package reportes arma la información de consulta para la gerencia y
+// Package reportes arma la información de consulta para gerencia y
 // contabilidad. Solo lee datos de los demás paquetes; no modifica nada.
 package reportes
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
-	"highlights/devoluciones"
-	"highlights/entregas"
 	"highlights/inventario"
 	"highlights/liquidacion"
-	"highlights/proformas"
 )
 
-// StockBajo lista los productos cuyo stock es menor al mínimo indicado.
-func StockBajo(minimo int) []string {
-	var lineas []string
-	for _, codigo := range inventario.ListarCodigos() {
-		descripcion, _, stock, _ := inventario.ConsultarProducto(codigo)
-		if stock < minimo {
-			lineas = append(lineas, fmt.Sprintf("%s | %s | stock: %d", codigo, descripcion, stock))
-		}
-	}
-	return lineas
+// Documento es cualquier papel del proyecto que tiene número y se puede describir.
+// Lo implementan cuatro tipos de paquetes distintos, sin declararlo:
+// *proformas.Proforma, *entregas.GuiaRemision, *devoluciones.NotaDevolucion
+// y *liquidacion.Liquidacion.
+type Documento interface {
+	Numero() string
+	Detalle() string
 }
 
-// EstadoProyecto muestra, por producto, lo cotizado, entregado, devuelto y neto.
-func EstadoProyecto(numeroProforma string) (string, error) {
-	ruc, proyecto, estado, err := proformas.ConsultarProforma(numeroProforma)
-	if err != nil {
-		return "", err
-	}
-	if liquidacion.EstaLiquidado(numeroProforma) {
-		estado = "liquidada"
-	}
-	items := proformas.Items(numeroProforma)
-	codigos := make([]string, 0, len(items))
-	for c := range items {
-		codigos = append(codigos, c)
-	}
-	sort.Strings(codigos)
-
+// Historial imprime, en orden, todos los documentos de un proyecto.
+// Es polimórfico: cada documento se describe con su propio método Detalle().
+func Historial(docs []Documento) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s - %s (cliente %s) - estado: %s\n", numeroProforma, proyecto, ruc, estado)
-	fmt.Fprintf(&b, "%-10s %8s %8s %8s %8s\n", "Código", "Cotiz.", "Entreg.", "Devuel.", "Neto")
-	for _, c := range codigos {
-		fmt.Fprintf(&b, "%-10s %8d %8d %8d %8d\n", c, items[c],
-			entregas.CantidadEntregada(numeroProforma, c),
-			devoluciones.CantidadDevuelta(numeroProforma, c),
-			liquidacion.CantidadNeta(numeroProforma, c))
+	for _, d := range docs {
+		fmt.Fprintf(&b, "  %-12s %s\n", d.Numero(), d.Detalle())
 	}
-	return b.String(), nil
+	return b.String()
 }
 
-// ResumenFacturacion compara el total cotizado con el liquidado y entrega
-// el valor final que contabilidad debe facturar.
-func ResumenFacturacion(numeroProforma string) (string, error) {
-	_, _, cotizado, err := proformas.CalcularTotal(numeroProforma, nil)
-	if err != nil {
-		return "", err
+// EstadoProyecto muestra por producto lo cotizado, entregado, devuelto y neto.
+func EstadoProyecto(l *liquidacion.Liquidacion) string {
+	pf := l.Proforma()
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s - %s (cliente %s) - estado: %s\n",
+		pf.Numero(), pf.Proyecto(), pf.Cliente().RazonSocial(), pf.Estado())
+	fmt.Fprintf(&b, "  %-8s %8s %8s %8s %8s\n", "Código", "Cotiz.", "Entreg.", "Devuel.", "Neto")
+	for _, ln := range l.Lineas() {
+		fmt.Fprintf(&b, "  %-8s %8d %8d %8d %8d\n", ln.Codigo, ln.Cotizado, ln.Entregado, ln.Devuelto, ln.Neto)
 	}
-	subtotal, iva, total, err := liquidacion.CalcularLiquidacion(numeroProforma)
-	if err != nil {
-		return "", err
+	return b.String()
+}
+
+// ResumenFacturacion compara lo cotizado con lo liquidado y da el valor a facturar.
+func ResumenFacturacion(l *liquidacion.Liquidacion) string {
+	c, f := l.Cotizado(), l.Liquidado()
+	return fmt.Sprintf("  Cotizado:  $%9.2f\n  Subtotal:  $%9.2f\n  IVA 15%%:   $%9.2f\n  A FACTURAR $%9.2f\n  Diferencia $%9.2f\n",
+		c.Total, f.Subtotal, f.IVA, f.Total, l.Diferencia())
+}
+
+// StockBajo lista los productos de la bodega con stock menor al mínimo.
+func StockBajo(b *inventario.Bodega, minimo int) string {
+	var sb strings.Builder
+	for _, p := range b.StockBajo(minimo) {
+		fmt.Fprintf(&sb, "  %s\n", p) // usa Producto.String()
 	}
-	return fmt.Sprintf("Cotizado: $%.2f | Subtotal: $%.2f | IVA 15%%: $%.2f | TOTAL A FACTURAR: $%.2f | Diferencia: $%.2f",
-		cotizado, subtotal, iva, total, cotizado-total), nil
+	if sb.Len() == 0 {
+		return "  (ninguno)\n"
+	}
+	return sb.String()
 }

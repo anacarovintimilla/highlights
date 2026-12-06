@@ -1,10 +1,11 @@
 // Package proformas gestiona las cotizaciones de cada proyecto:
-// ítems, precios, IVA y aprobación por parte del cliente.
+// ítems, precios, IVA y el ciclo de vida borrador → aprobada → liquidada.
 package proformas
 
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"highlights/clientes"
 	"highlights/inventario"
@@ -13,99 +14,237 @@ import (
 // IVA vigente en Ecuador.
 const IVA = 0.15
 
-// Estados posibles de una proforma.
-const (
-	EstadoBorrador = "borrador"
-	EstadoAprobada = "aprobada"
-)
-
+// Errores centinela del paquete.
 var (
-	contador = 0
-	cliente  = map[string]string{}             // número RUC
-	proyecto = map[string]string{}             // número nombre del proyecto
-	estado   = map[string]string{}             // número estado
-	cantidad = map[string]map[string]int{}     // número código unidades
-	precio   = map[string]map[string]float64{} // número código precio congelado
+	ErrDatoInvalido   = errors.New("proformas: dato inválido")
+	ErrNoEncontrada   = errors.New("proformas: proforma no encontrada")
+	ErrEstadoInvalido = errors.New("proformas: operación no permitida en este estado")
 )
 
-// CrearProforma abre una proforma en borrador y devuelve su número.
-func CrearProforma(rucCliente, nombreProyecto string) (string, error) {
-	if !clientes.Existe(rucCliente) {
-		return "", fmt.Errorf("proformas: cliente %s no registrado", rucCliente)
+// ------------------------------------------------------------------ Estado
+
+// Estado es el paso del ciclo de vida en que está una proforma.
+// Se usa un entero con constantes (iota) en vez de strings sueltos.
+type Estado int
+
+// Estados posibles, en orden.
+const (
+	Borrador Estado = iota
+	Aprobada
+	Liquidada
+)
+
+// String implementa fmt.Stringer para imprimir el estado como texto.
+func (e Estado) String() string {
+	switch e {
+	case Borrador:
+		return "borrador"
+	case Aprobada:
+		return "aprobada"
+	case Liquidada:
+		return "liquidada"
 	}
-	if nombreProyecto == "" {
-		return "", errors.New("proformas: el nombre del proyecto es obligatorio")
-	}
-	contador++
-	numero := fmt.Sprintf("PF-%04d", contador)
-	cliente[numero] = rucCliente
-	proyecto[numero] = nombreProyecto
-	estado[numero] = EstadoBorrador
-	cantidad[numero] = map[string]int{}
-	precio[numero] = map[string]float64{}
-	return numero, nil
+	return "desconocido"
 }
 
-// AgregarItem añade un producto a una proforma en borrador y congela su precio.
-func AgregarItem(numero, codigo string, unidades int) error {
-	if estado[numero] != EstadoBorrador {
-		return fmt.Errorf("proformas: %s no existe o ya fue aprobada", numero)
-	}
-	if unidades <= 0 {
-		return errors.New("proformas: la cantidad debe ser > 0")
-	}
-	_, p, _, err := inventario.ConsultarProducto(codigo)
-	if err != nil {
-		return err
-	}
-	cantidad[numero][codigo] += unidades
-	precio[numero][codigo] = p
-	return nil
+// -------------------------------------------------------------------- Item
+
+// Item es una línea de la proforma. Es un valor pequeño que no cambia después
+// de crearse (salvo sumar unidades, que hace la propia Proforma), por eso sus
+// métodos usan receptor de VALOR.
+type Item struct {
+	codigo         string
+	descripcion    string
+	unidades       int
+	precioUnitario float64 // precio congelado al momento de cotizar
 }
 
-// AprobarProforma marca la proforma como aprobada. Solo así puede despacharse.
-func AprobarProforma(numero string) error {
-	if estado[numero] != EstadoBorrador {
-		return fmt.Errorf("proformas: %s no existe o ya fue aprobada", numero)
-	}
-	if len(cantidad[numero]) == 0 {
-		return errors.New("proformas: no se puede aprobar una proforma sin ítems")
-	}
-	estado[numero] = EstadoAprobada
-	return nil
+// Codigo devuelve el código del producto cotizado.
+func (i Item) Codigo() string { return i.codigo }
+
+// Descripcion devuelve la descripción del producto cotizado.
+func (i Item) Descripcion() string { return i.descripcion }
+
+// Unidades devuelve las unidades cotizadas.
+func (i Item) Unidades() int { return i.unidades }
+
+// PrecioUnitario devuelve el precio congelado sin IVA.
+func (i Item) PrecioUnitario() float64 { return i.precioUnitario }
+
+// Subtotal devuelve unidades × precio.
+func (i Item) Subtotal() float64 { return float64(i.unidades) * i.precioUnitario }
+
+// ----------------------------------------------------------------- Totales
+
+// Totales agrupa los tres valores de una factura. Sus campos son públicos porque
+// es solo un resultado de lectura que se entrega como copia (no hay nada que proteger).
+type Totales struct {
+	Subtotal float64
+	IVA      float64
+	Total    float64
 }
 
-// ConsultarProforma devuelve el RUC del cliente, el proyecto y el estado.
-func ConsultarProforma(numero string) (string, string, string, error) {
-	if _, ok := estado[numero]; !ok {
-		return "", "", "", fmt.Errorf("proformas: %s no existe", numero)
-	}
-	return cliente[numero], proyecto[numero], estado[numero], nil
+func calcularTotales(subtotal float64) Totales {
+	iva := subtotal * IVA
+	return Totales{Subtotal: subtotal, IVA: iva, Total: subtotal + iva}
 }
 
-// Items devuelve una copia de los ítems cotizados: código unidades.
-func Items(numero string) map[string]int {
-	copia := map[string]int{}
-	for c, u := range cantidad[numero] {
-		copia[c] = u
+// ---------------------------------------------------------------- Proforma
+
+// Proforma es la cotización de un proyecto para un cliente.
+// Los ítems van en un slice porque importa el orden en que se cotizaron
+// (así se imprimen igual que en el documento que ve el cliente).
+type Proforma struct {
+	numero   string
+	cliente  *clientes.Cliente
+	proyecto string
+	estado   Estado
+	items    []Item
+}
+
+// NewProforma crea una proforma en borrador. Normalmente se usa a través de
+// Registro.Crear, que asigna el número correlativo.
+func NewProforma(numero string, cliente *clientes.Cliente, proyecto string) (*Proforma, error) {
+	proyecto = strings.TrimSpace(proyecto)
+	if numero == "" || cliente == nil || proyecto == "" {
+		return nil, fmt.Errorf("%w: número, cliente y nombre del proyecto son obligatorios", ErrDatoInvalido)
 	}
+	return &Proforma{numero: numero, cliente: cliente, proyecto: proyecto, estado: Borrador}, nil
+}
+
+// Numero devuelve el número de la proforma (PF-0001…).
+func (pf *Proforma) Numero() string { return pf.numero }
+
+// Cliente devuelve el cliente al que se cotizó.
+func (pf *Proforma) Cliente() *clientes.Cliente { return pf.cliente }
+
+// Proyecto devuelve el nombre del proyecto u obra.
+func (pf *Proforma) Proyecto() string { return pf.proyecto }
+
+// Estado devuelve el estado actual.
+func (pf *Proforma) Estado() Estado { return pf.estado }
+
+// Items devuelve una COPIA del slice de ítems: si quien llama la modifica,
+// no altera la proforma (protege la encapsulación).
+func (pf *Proforma) Items() []Item {
+	copia := make([]Item, len(pf.items))
+	copy(copia, pf.items)
 	return copia
 }
 
-// CalcularTotal valora la proforma y devuelve subtotal, IVA y total.
-// Si unidades es nil usa las cantidades cotizadas. Si no, usa las que reciba
-// así liquidacion puede valorar las cantidades realmente instaladas.
-func CalcularTotal(numero string, unidades map[string]int) (float64, float64, float64, error) {
-	if _, ok := estado[numero]; !ok {
-		return 0, 0, 0, fmt.Errorf("proformas: %s no existe", numero)
+// Unidades devuelve las unidades cotizadas de un producto (0 si no está).
+func (pf *Proforma) Unidades(codigo string) int {
+	for _, it := range pf.items {
+		if it.codigo == codigo {
+			return it.unidades
+		}
 	}
-	if unidades == nil {
-		unidades = cantidad[numero]
+	return 0
+}
+
+// AgregarItem añade un producto en borrador y congela su precio actual.
+// Si el producto ya estaba, suma las unidades en la misma línea.
+func (pf *Proforma) AgregarItem(p *inventario.Producto, unidades int) error {
+	if pf.estado != Borrador {
+		return fmt.Errorf("%w: %s está %s", ErrEstadoInvalido, pf.numero, pf.estado)
 	}
+	if p == nil || unidades <= 0 {
+		return fmt.Errorf("%w: producto obligatorio y unidades > 0", ErrDatoInvalido)
+	}
+	// Se recorre con índice para modificar el elemento real del slice,
+	// no una copia (range por valor daría una copia).
+	for i := range pf.items {
+		if pf.items[i].codigo == p.Codigo() {
+			pf.items[i].unidades += unidades
+			return nil
+		}
+	}
+	pf.items = append(pf.items, Item{
+		codigo:         p.Codigo(),
+		descripcion:    p.Descripcion(),
+		unidades:       unidades,
+		precioUnitario: p.Precio(),
+	})
+	return nil
+}
+
+// Aprobar pasa la proforma de borrador a aprobada. Solo así puede despacharse.
+func (pf *Proforma) Aprobar() error {
+	if pf.estado != Borrador {
+		return fmt.Errorf("%w: %s ya está %s", ErrEstadoInvalido, pf.numero, pf.estado)
+	}
+	if len(pf.items) == 0 {
+		return fmt.Errorf("%w: %s no tiene ítems", ErrEstadoInvalido, pf.numero)
+	}
+	pf.estado = Aprobada
+	return nil
+}
+
+// MarcarLiquidada cierra la proforma. Solo se puede liquidar una aprobada.
+func (pf *Proforma) MarcarLiquidada() error {
+	if pf.estado != Aprobada {
+		return fmt.Errorf("%w: %s está %s, solo se liquida una proforma aprobada", ErrEstadoInvalido, pf.numero, pf.estado)
+	}
+	pf.estado = Liquidada
+	return nil
+}
+
+// TotalCotizado valora la proforma con las unidades cotizadas.
+func (pf *Proforma) TotalCotizado() Totales {
 	subtotal := 0.0
-	for codigo, u := range unidades {
-		subtotal += float64(u) * precio[numero][codigo]
+	for _, it := range pf.items {
+		subtotal += it.Subtotal()
 	}
-	iva := subtotal * IVA
-	return subtotal, iva, subtotal + iva, nil
+	return calcularTotales(subtotal)
+}
+
+// Valorar calcula los totales con OTRAS cantidades (código → unidades), usando
+// los precios congelados. Lo usa liquidacion para valorar lo realmente instalado.
+func (pf *Proforma) Valorar(unidades map[string]int) Totales {
+	subtotal := 0.0
+	for _, it := range pf.items {
+		subtotal += float64(unidades[it.codigo]) * it.precioUnitario
+	}
+	return calcularTotales(subtotal)
+}
+
+// Detalle describe la proforma en una línea (cumple reportes.Documento).
+func (pf *Proforma) Detalle() string {
+	return fmt.Sprintf("Proforma | %s | %d ítems | total $%.2f | %s",
+		pf.proyecto, len(pf.items), pf.TotalCotizado().Total, pf.estado)
+}
+
+// ---------------------------------------------------------------- Registro
+
+// Registro guarda las proformas en un map por número y lleva el contador
+// para generar números correlativos.
+type Registro struct {
+	contador  int
+	proformas map[string]*Proforma
+}
+
+// NewRegistro crea un registro vacío.
+func NewRegistro() *Registro {
+	return &Registro{proformas: make(map[string]*Proforma)}
+}
+
+// Crear abre una proforma nueva con el siguiente número correlativo.
+func (r *Registro) Crear(cliente *clientes.Cliente, proyecto string) (*Proforma, error) {
+	numero := fmt.Sprintf("PF-%04d", r.contador+1)
+	pf, err := NewProforma(numero, cliente, proyecto)
+	if err != nil {
+		return nil, err // el contador no avanza si falló: no quedan huecos en la numeración
+	}
+	r.contador++
+	r.proformas[numero] = pf
+	return pf, nil
+}
+
+// Buscar devuelve la proforma con ese número o ErrNoEncontrada.
+func (r *Registro) Buscar(numero string) (*Proforma, error) {
+	pf, ok := r.proformas[numero]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrNoEncontrada, numero)
+	}
+	return pf, nil
 }
