@@ -1,0 +1,217 @@
+### =====================================================================
+### Pruebas manuales de los servicios web — Sistema High Lights
+### Uso: instalar la extensión "REST Client" (Huachao Mao) en VS Code,
+### arrancar el servidor con `go run .` y hacer clic en "Send Request"
+### sobre cada solicitud. Ejecutarlas EN ORDEN (la demo arranca con datos base).
+### =====================================================================
+
+@url = http://localhost:9090
+@admin = 1799999999
+@ana = 0102030405
+@bodega = 1712345678
+
+### 0. Estado del servicio
+GET {{url}}/api/estado
+
+### ----------------------------------------------------- 1. INVENTARIO
+
+### 1.1 Listar productos
+GET {{url}}/api/productos
+
+### 1.2 Crear producto
+POST {{url}}/api/productos
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "codigo": "PN-60", "descripcion": "Panel LED 60x60 40W", "precio": 55.00, "stock": 40 }
+
+### 1.3 Consultar un producto
+GET {{url}}/api/productos/PN-60
+
+### 1.4 Actualizar precio
+PUT {{url}}/api/productos/PN-60
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "precio": 52.50 }
+
+### 1.5 ERROR: precio negativo → 400
+POST {{url}}/api/productos
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "codigo": "X-1", "descripcion": "Prueba", "precio": -5, "stock": 1 }
+
+### 1.6 ERROR: sin cabecera X-Usuario → 401
+POST {{url}}/api/productos
+Content-Type: application/json
+
+{ "codigo": "X-2", "descripcion": "Prueba", "precio": 5, "stock": 1 }
+
+### ------------------------------------------------------- 2. CLIENTES
+
+### 2.1 Crear cliente
+POST {{url}}/api/clientes
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "ruc": "0990000000001", "razon_social": "Inmobiliaria Costa S.A.", "correo": "pagos@costa.ec" }
+
+### 2.2 Listar clientes
+GET {{url}}/api/clientes
+
+### 2.3 Consultar cliente por RUC
+GET {{url}}/api/clientes/1790012345001
+
+### 2.4 ERROR: RUC duplicado → 409
+POST {{url}}/api/clientes
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "ruc": "1790012345001", "razon_social": "Otra", "correo": "a@b.ec" }
+
+### ------------------------------------------------------- 3. USUARIOS
+
+### 3.1 Listar usuarios
+GET {{url}}/api/usuarios
+
+### 3.2 Crear usuario de operaciones
+POST {{url}}/api/usuarios
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "cedula": "1100000000", "nombre": "David", "rol": "operaciones" }
+
+### 3.3 Desactivar usuario (baja lógica)
+DELETE {{url}}/api/usuarios/1100000000
+X-Usuario: {{admin}}
+
+### ------------------------------------------------------ 4. PROFORMAS
+
+### 4.1 Crear proforma
+POST {{url}}/api/proformas
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "ruc": "1790012345001", "proyecto": "Oficinas Torre Norte" }
+
+### 4.2 Agregar 120 downlights
+POST {{url}}/api/proformas/PF-0001/items
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "codigo": "DL-12W", "unidades": 120 }
+
+### 4.3 Agregar 30 lineales
+POST {{url}}/api/proformas/PF-0001/items
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "codigo": "TL-40W", "unidades": 30 }
+
+### 4.4 Aprobar
+POST {{url}}/api/proformas/PF-0001/aprobar
+X-Usuario: {{admin}}
+
+### 4.5 Consultar la proforma
+GET {{url}}/api/proformas/PF-0001
+
+### 4.6 Listar proformas
+GET {{url}}/api/proformas
+
+### ------------------------------------------------------- 5. ENTREGAS
+
+### 5.1 Bodega despacha 120 downlights
+POST {{url}}/api/proformas/PF-0001/entregas
+X-Usuario: {{bodega}}
+Content-Type: application/json
+
+{ "codigo": "DL-12W", "unidades": 120, "responsable": "Residente de obra" }
+
+### 5.2 Bodega despacha 30 lineales
+POST {{url}}/api/proformas/PF-0001/entregas
+X-Usuario: {{bodega}}
+Content-Type: application/json
+
+{ "codigo": "TL-40W", "unidades": 30, "responsable": "Residente de obra" }
+
+### 5.3 ERROR: entregar más de lo cotizado → 422
+POST {{url}}/api/proformas/PF-0001/entregas
+X-Usuario: {{bodega}}
+Content-Type: application/json
+
+{ "codigo": "DL-12W", "unidades": 5, "responsable": "Residente de obra" }
+
+### 5.4 Listar guías de la proforma
+GET {{url}}/api/proformas/PF-0001/entregas
+
+### --------------------------------------------------- 6. DEVOLUCIONES
+
+### 6.1 Vuelven 10 downlights sobrantes (regresan al stock)
+POST {{url}}/api/proformas/PF-0001/devoluciones
+X-Usuario: {{bodega}}
+Content-Type: application/json
+
+{ "codigo": "DL-12W", "unidades": 10, "motivo": "sobrante" }
+
+### 6.2 Vuelven 2 lineales defectuosos (NO regresan al stock)
+POST {{url}}/api/proformas/PF-0001/devoluciones
+X-Usuario: {{bodega}}
+Content-Type: application/json
+
+{ "codigo": "TL-40W", "unidades": 2, "motivo": "defectuoso" }
+
+### 6.3 Listar devoluciones
+GET {{url}}/api/proformas/PF-0001/devoluciones
+
+### ---------------------------------------------------- 7. LIQUIDACIÓN
+
+### 7.1 ERROR: bodega intenta liquidar → 403
+POST {{url}}/api/proformas/PF-0001/liquidacion
+X-Usuario: {{bodega}}
+
+### 7.2 Ana (operaciones) liquida → se factura lo instalado ($3692.65)
+POST {{url}}/api/proformas/PF-0001/liquidacion
+X-Usuario: {{ana}}
+
+### 7.3 Consultar la liquidación
+GET {{url}}/api/proformas/PF-0001/liquidacion
+
+### 7.4 ERROR: liquidar dos veces → 409
+POST {{url}}/api/proformas/PF-0001/liquidacion
+X-Usuario: {{ana}}
+
+### ------------------------------------------------------- 8. REPORTES
+
+### 8.1 Historial del proyecto (interfaz Documento)
+GET {{url}}/api/proformas/PF-0001/historial
+
+### 8.2 Productos con stock bajo
+GET {{url}}/api/reportes/stock-bajo?minimo=60
+
+### ------------------------------------- 9. STOCK INSUFICIENTE (errors.As)
+
+### 9.1 Nueva proforma con 40 drivers (en bodega hay 15)
+POST {{url}}/api/proformas
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "ruc": "1790012345001", "proyecto": "Bodega Sur" }
+
+### 9.2
+POST {{url}}/api/proformas/PF-0002/items
+X-Usuario: {{admin}}
+Content-Type: application/json
+
+{ "codigo": "DR-60", "unidades": 40 }
+
+### 9.3
+POST {{url}}/api/proformas/PF-0002/aprobar
+X-Usuario: {{admin}}
+
+### 9.4 ERROR: stock insuficiente → 422 con "faltante.a_comprar": 25
+POST {{url}}/api/proformas/PF-0002/entregas
+X-Usuario: {{bodega}}
+Content-Type: application/json
+
+{ "codigo": "DR-60", "unidades": 40, "responsable": "Residente" }

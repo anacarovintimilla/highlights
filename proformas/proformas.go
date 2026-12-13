@@ -5,6 +5,7 @@ package proformas
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"highlights/clientes"
@@ -242,9 +243,20 @@ func (r *Registro) Crear(cliente *clientes.Cliente, proyecto string) (*Proforma,
 
 // Buscar devuelve la proforma con ese número o ErrNoEncontrada.
 func (r *Registro) Buscar(numero string) (*Proforma, error) {
-	pf, ok := r.proformas[numero]
+	pf, ok := r.proformas[strings.ToUpper(numero)]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrNoEncontrada, numero)
 	}
 	return pf, nil
+}
+
+// Listar devuelve todas las proformas ordenadas por número (PF-0001, PF-0002…).
+// Se agregó en la evaluación final para el servicio GET /api/proformas.
+func (r *Registro) Listar() []*Proforma {
+	lista := make([]*Proforma, 0, len(r.proformas))
+	for _, pf := range r.proformas {
+		lista = append(lista, pf)
+	}
+	sort.Slice(lista, func(i, j int) bool { return lista[i].numero < lista[j].numero })
+	return lista
 }

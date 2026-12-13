@@ -1,13 +1,13 @@
 # Sistema de Gestión de Proyectos High Lights
 
 Proyecto de la materia **Programación Orientada a Objetos**, Ingeniería en Inteligencia Artificial (UIDE).
-Lenguaje: **Go**. Autora: **Ana Caro**.
+Lenguaje: **Go**. Autora: **Ana Carolina Vintimilla (Ana Caro)**. Fecha: **13 de diciembre de 2026**.
 
 | Etapa | Contenido | Estado |
 |---|---|---|
 | Aprendizaje Autónomo 1 | Funciones y paquetes, datos en mapas globales | ✅ |
-| **Aprendizaje Autónomo 2** | **Structs, métodos, constructores, encapsulación, errores e interfaces** | ✅ **Esta versión** |
-| Evaluación final | Aplicación web con al menos 8 servicios | Pendiente |
+| Aprendizaje Autónomo 2 | Structs, métodos, constructores, encapsulación, errores e interfaces | ✅ |
+| **Evaluación final** | **Servicios web JSON (24), concurrencia segura y pruebas** | ✅ **Esta versión** |
 
 ## ¿Qué problema resuelve?
 
@@ -17,19 +17,45 @@ El sistema une todo en un solo flujo:
 
 **inventario → usuarios → clientes → proformas → entregas → devoluciones → liquidación → reportes**
 
+**Objetivo de esta etapa:** exponer el mismo sistema del AA2 como **servicios web que reciben y responden
+JSON**, sin cambiar su lógica, atendiendo **varias solicitudes a la vez sin corromper los datos** y con
+**pruebas documentadas**.
+
 ## Cómo ejecutarlo
 
-Requisito: Go 1.22 o superior.
+Requisito: Go 1.22 o superior (se usan las rutas `"GET /api/productos/{codigo}"` de `http.ServeMux`).
+Solo biblioteca estándar.
 
 ```bash
-go build ./...    # compila todos los paquetes
-go vet ./...      # revisión estática
-go run .          # ejecuta la demostración
+go build ./...                      # compila todos los paquetes
+go vet ./...                        # revisión estática
+go run .                            # servidor web en http://localhost:9090
+go test ./...                       # todas las pruebas
+go test -race ./...                 # las mismas, con el detector de carreras
+go test -v -run Aceptacion ./api    # escenarios de aceptación, paso a paso
+go run ./cmd/carga -n 200           # (con el servidor corriendo) 400 solicitudes simultáneas
+go run ./cmd/demo                   # la demostración por consola del AA2, sin cambios
 ```
 
-La demostración tiene dos partes:
-1. **Flujo completo**: se crea una proforma, se aprueba, se entrega a obra, se reciben devoluciones, se liquida y se imprimen los reportes.
-2. **Casos que deben fallar**: se intentan, a propósito, ocho operaciones inválidas y se muestra el error de cada una.
+> En Windows, `go test -race` necesita un compilador de C (gcc, por ejemplo con MSYS2 o TDM-GCC).
+> Sin él, `go test ./...` funciona igual.
+
+Para probar los servicios a mano: abrir **`pruebas.http`** en VS Code con la extensión **REST Client**
+y hacer clic en *Send Request* sobre cada solicitud, en orden.
+
+### Datos de la demostración
+
+Son los mismos datos base de `main` en el AA2, más un administrador:
+
+| Tipo | Datos |
+|---|---|
+| Usuarios | `0102030405` Ana Caro (operaciones) · `1712345678` Rommel (bodega) · `1799999999` Administrador |
+| Productos | `DL-12W` Downlight LED 12W $18.50 ×200 · `TL-40W` Lineal LED 40W $42.00 ×80 · `DR-60` Driver 0-10V $35.00 ×15 |
+| Cliente | `1790012345001` Constructora Andina S.A. |
+
+¿Por qué un administrador? En el AA2, `main` creaba usuarios, clientes y proformas directamente. En la web,
+toda operación que cambia datos pasa por `Directorio.Autorizar` con la cédula de la cabecera `X-Usuario`, y
+ni operaciones ni bodega tienen permiso para crear proformas. Las consultas `GET` son libres.
 
 ## Estructura del repositorio
 
@@ -37,7 +63,16 @@ La demostración tiene dos partes:
 highlights/
 ├── go.mod
 ├── README.md
-├── main.go                         ← crea los objetos y los conecta
+├── main.go                         ← crea el Sistema y arranca el servidor web
+├── api/                            ← NUEVO: capa web
+│   ├── sistema.go                  ← Sistema: los contenedores del AA2 + sync.RWMutex
+│   ├── servidor.go                 ← rutas y middleware (permisos y registro)
+│   ├── handlers.go                 ← los 24 servicios
+│   ├── dto.go                      ← structs JSON con etiquetas json:"..."
+│   ├── respuestas.go               ← leer/escribir JSON, error → código HTTP
+│   ├── api_test.go                 ← cada servicio con httptest
+│   ├── aceptacion_test.go          ← escenarios de usuario
+│   └── concurrencia_test.go        ← solicitudes simultáneas (go test -race)
 ├── inventario/inventario.go        ← Producto, Bodega, interfaz Movimiento, StockInsuficienteError
 ├── usuarios/usuarios.go            ← Rol, Usuario, Directorio
 ├── clientes/clientes.go            ← Cliente, Cartera
@@ -45,12 +80,20 @@ highlights/
 ├── entregas/entregas.go            ← GuiaRemision, Despacho
 ├── devoluciones/devoluciones.go    ← Motivo, NotaDevolucion, Recepcion
 ├── liquidacion/liquidacion.go      ← Linea, Liquidacion
-└── reportes/reportes.go            ← interfaz Documento y reportes
+├── reportes/reportes.go            ← interfaz Documento y reportes
+├── */*_test.go                     ← NUEVO: pruebas unitarias de cada paquete
+├── cmd/demo/main.go                ← la demostración por consola del AA2
+├── cmd/carga/main.go               ← NUEVO: generador de carga concurrente
+├── pruebas.http                    ← NUEVO: solicitudes para REST Client
+└── docs/
+    ├── diagrama-clases.png         ← diagrama de clases (también .svg y .dot)
+    └── bitacora-errores.md         ← errores encontrados y cómo se corrigieron
 ```
 
-Dependencias (sin ciclos):
+Dependencias (sin ciclos): las mismas del AA2, más `api`, que depende de todos y de quien nadie depende.
 
 ```
+api          ──► los 8 paquetes del dominio
 proformas    ──► clientes, inventario
 entregas     ──► proformas, inventario
 devoluciones ──► entregas, proformas, inventario
@@ -63,189 +106,186 @@ inventario, usuarios, clientes ──► solo biblioteca estándar
 
 ## Decisiones de diseño
 
-### 1. ¿Por qué estas entidades?
+### 1. ¿Por qué estos servicios?
 
-Cada **documento o cosa real** del negocio se volvió un struct, y cada **lugar donde se guardan** esas
-cosas se volvió otro struct (un "contenedor"):
+Cada funcionalidad del AA2 se volvió un grupo de servicios, porque cada una corresponde a un área de la empresa
+que trabaja por separado:
 
-| Paquete | Entidad (la cosa) | Contenedor (dónde se guarda) | Por qué |
+| # | Funcionalidad | Quién la usa | Servicios |
 |---|---|---|---|
-| inventario | `Producto` | `Bodega` | Una luminaria tiene código, precio y stock; la bodega los agrupa. |
-| usuarios | `Usuario` | `Directorio` | Cada persona tiene cédula, nombre y rol. |
-| clientes | `Cliente` | `Cartera` | Cada empresa se identifica por su RUC. |
-| proformas | `Proforma`, `Item` | `Registro` | La cotización tiene líneas (ítems) y un ciclo de vida. |
-| entregas | `GuiaRemision` | `Despacho` | Cada salida a obra es un documento con número. |
-| devoluciones | `NotaDevolucion` | `Recepcion` | Cada regreso de obra es un documento con motivo. |
-| liquidacion | `Liquidacion`, `Linea` | — | Es el cierre del proyecto: se calcula una sola vez. |
+| 1 | Inventario | Bodega, ventas | `GET /api/productos` · `GET /api/productos/{codigo}` · `POST /api/productos` · `PUT /api/productos/{codigo}` |
+| 2 | Clientes | Ventas | `GET /api/clientes` · `GET /api/clientes/{ruc}` · `POST /api/clientes` |
+| 3 | Usuarios y permisos | Administración | `GET /api/usuarios` · `POST /api/usuarios` · `DELETE /api/usuarios/{cedula}` |
+| 4 | Proformas | Ventas | `GET /api/proformas` · `GET /api/proformas/{numero}` · `POST /api/proformas` · `POST /api/proformas/{numero}/items` · `POST /api/proformas/{numero}/aprobar` |
+| 5 | Entregas a obra | Bodega | `GET` y `POST /api/proformas/{numero}/entregas` |
+| 6 | Devoluciones | Bodega, obra | `GET` y `POST /api/proformas/{numero}/devoluciones` |
+| 7 | Liquidación | Operaciones | `POST` y `GET /api/proformas/{numero}/liquidacion` |
+| 8 | Reportes | Gerencia | `GET /api/proformas/{numero}/historial` · `GET /api/reportes/stock-bajo?minimo=60` |
+| — | Estado | — | `GET /api/estado` |
 
-En el AA1 los datos vivían en **mapas globales** de cada paquete (por ejemplo, `precios`, `stock`,
-`descripciones` por separado). Ahora cada dato está **dentro de su objeto**, y `main` crea los contenedores
-con `NewBodega()`, `NewCartera()`, etc. Así se podrían tener, por ejemplo, dos bodegas distintas, lo que
-con variables globales era imposible.
+### 2. De métodos (AA2) a servicios web
 
-También se crearon **tipos propios** en lugar de `string` sueltos: `usuarios.Rol`,
-`proformas.Estado` (con `iota` y método `String()`) y `devoluciones.Motivo`. Así el compilador
-evita mezclar, por ejemplo, un estado con un nombre de proyecto.
+Igual que en el AA2 cada función del AA1 pasó a ser un método, ahora **cada servicio llama al mismo método
+del AA2**. No se reescribió ninguna regla de negocio.
 
-### 2. De funciones sueltas (AA1) a métodos (AA2)
-
-| AA1 (función) | AA2 (método / constructor) |
+| AA2 (método) | Evaluación final (servicio) |
 |---|---|
-| `inventario.RegistrarProducto(codigo, desc, precio, cant)` | `inventario.NewProducto(...)` + `bodega.Registrar(p)` |
-| `inventario.ConsultarProducto(codigo)` (devolvía 4 valores) | `bodega.Buscar(codigo)` → `*Producto` con getters |
-| `inventario.MoverStock(codigo, cant)` | `bodega.Aplicar(movimiento)` (recibe una interfaz) |
-| `inventario.ListarCodigos()` | `bodega.Productos()` / `bodega.StockBajo(min)` |
-| `usuarios.RegistrarUsuario(...)` | `usuarios.NewUsuario(...)` + `directorio.Registrar(u)` |
-| `usuarios.TienePermiso(cedula, modulo)` (bool) | `usuario.PuedeUsar(modulo)` y `directorio.Autorizar(...)` (error) |
-| `clientes.RegistrarCliente(...)` / `BuscarCliente(ruc)` | `clientes.NewCliente(...)` + `cartera.Registrar` / `cartera.Buscar` |
-| `proformas.CrearProforma(ruc, nombre)` | `registro.Crear(cliente, nombre)` |
-| `proformas.AgregarItem(numero, codigo, u)` | `proforma.AgregarItem(producto, u)` |
-| `proformas.AprobarProforma(numero)` | `proforma.Aprobar()` |
-| `proformas.CalcularTotal(numero, unidades)` | `proforma.TotalCotizado()` / `proforma.Valorar(unidades)` |
-| `entregas.RegistrarEntrega(...)` | `despacho.Entregar(proforma, codigo, u, responsable)` |
-| `devoluciones.RegistrarDevolucion(...)` | `recepcion.Recibir(proforma, codigo, u, motivo)` |
-| `liquidacion.CalcularLiquidacion` + `CerrarProyecto` | `liquidacion.NewLiquidacion(pf, despacho, recepcion)` |
-| `reportes.EstadoProyecto(numero)` | `reportes.EstadoProyecto(liquidacion)` |
+| `inventario.NewProducto(...)` + `bodega.Registrar(p)` | `POST /api/productos` |
+| `bodega.Buscar(codigo)` | `GET /api/productos/{codigo}` |
+| `bodega.Productos()` | `GET /api/productos` |
+| `producto.SetPrecio` / `SetDescripcion` | `PUT /api/productos/{codigo}` |
+| `clientes.NewCliente(...)` + `cartera.Registrar` / `cartera.Buscar` / `cartera.Listar` | `POST` / `GET /api/clientes` |
+| `usuarios.NewUsuario(...)` + `directorio.Registrar` / `directorio.Listar` | `POST` / `GET /api/usuarios` |
+| `usuario.Desactivar()` | `DELETE /api/usuarios/{cedula}` |
+| `directorio.Autorizar(cedula, modulo)` | middleware `conPermiso` (cabecera `X-Usuario`) |
+| `registro.Crear(cliente, nombre)` / `registro.Buscar(numero)` | `POST /api/proformas` / `GET /api/proformas/{numero}` |
+| `proforma.AgregarItem(producto, u)` | `POST /api/proformas/{numero}/items` |
+| `proforma.Aprobar()` | `POST /api/proformas/{numero}/aprobar` |
+| `despacho.Entregar(pf, codigo, u, responsable)` / `despacho.Guias(numero)` | `POST` / `GET /api/proformas/{numero}/entregas` |
+| `recepcion.Recibir(pf, codigo, u, motivo)` / `recepcion.Notas(numero)` | `POST` / `GET /api/proformas/{numero}/devoluciones` |
+| `liquidacion.NewLiquidacion(pf, despacho, recepcion)` | `POST /api/proformas/{numero}/liquidacion` |
+| `reportes.Documento` (interfaz) | `GET /api/proformas/{numero}/historial` |
+| `bodega.StockBajo(min)` | `GET /api/reportes/stock-bajo?minimo=60` |
 
-Cambio importante: en el AA1 se pasaba el **número** de proforma (un string) y cada paquete lo buscaba en
-sus mapas. Ahora se pasa el **objeto** (`*Proforma`, `*Producto`, `*Cliente`). Eso elimina búsquedas
-repetidas y errores por escribir mal un número.
+Cambio importante: en el AA2, `main` creaba los contenedores (`NewBodega()`, `NewCartera()`…) como variables
+locales. Ahora los guarda el struct **`Sistema`**, y cada servicio es un **método** de `Sistema`, porque todos
+los servicios deben trabajar sobre los mismos objetos.
 
-### 3. Receptor de valor o de puntero
+Al dominio del AA2 solo se le agregó `Registro.Listar()` (para `GET /api/proformas`, igual que `Cartera.Listar`)
+y `Registro.Buscar` acepta el número en minúsculas, como ya lo hacía `Bodega.Buscar`.
 
-| Receptor | Dónde | Por qué |
-|---|---|---|
-| **Puntero** (`*Producto`, `*Proforma`, `*Bodega`…) | Todas las entidades y contenedores | Tienen **setters** o estado que cambia (stock, estado de la proforma, listas de guías). Con receptor de valor, el cambio se haría sobre una copia y se perdería. Por consistencia, sus getters también usan puntero. |
-| **Valor** (`Item`, `Estado`, `Rol`, `Motivo`) | Tipos pequeños e inmutables | No se modifican desde sus métodos; copiarlos es barato y seguro. |
+### 3. JSON: encapsulación y etiquetas
 
-Consecuencia que se ve en la demo: como `VariacionStock()` usa receptor puntero, el tipo que cumple
-`inventario.Movimiento` es `*GuiaRemision` (no `GuiaRemision`), y por eso se pasan punteros.
-
-### 4. Slice o map
-
-| Estructura | Tipo | Por qué |
-|---|---|---|
-| `Bodega.productos` | `map[string]*Producto` | Siempre se busca por **código**: acceso directo. |
-| `Directorio.usuarios` | `map[string]*Usuario` | Se busca por **cédula**. |
-| `Cartera.clientes` | `map[string]*Cliente` | Se busca por **RUC**. |
-| `Registro.proformas` | `map[string]*Proforma` | Se busca por **número** (PF-0001). |
-| `Proforma.items` | `[]Item` | Importa el **orden** en que se cotizó (como en el documento impreso). |
-| `Despacho.guias`, `Recepcion.notas` | `[]*GuiaRemision`, `[]*NotaDevolucion` | Importa el **orden cronológico** de los movimientos. |
-| `Liquidacion.lineas` | `[]Linea` | Es un reporte que se imprime en orden. |
-
-Cuando un map se debe listar ordenado (`bodega.Productos()`, `directorio.Listar()`), se pasa a un slice y
-se ordena con `sort.Slice`.
-
-### 5. Encapsulación
-
-- **Todos los campos de las entidades son privados** (minúscula). Se leen con getters al estilo Go:
-  `Codigo()`, `Precio()`, `RazonSocial()` (sin el prefijo `Get`).
-- **Los setters usan receptor puntero y validan**: `SetPrecio` rechaza precios ≤ 0, `SetCorreo` exige `@`,
-  `SetRol` solo acepta roles existentes. Los constructores `NewX` **reutilizan los setters** para no repetir
-  validaciones.
-- **No todo tiene setter, a propósito:**
-  - El **stock** no tiene `SetStock`. Solo cambia con `bodega.Aplicar(movimiento)`, es decir, siempre
-    respaldado por una guía o una nota. Así nadie puede "inventar" unidades.
-  - El **estado** de la proforma solo cambia con `Aprobar()` y `MarcarLiquidada()`, que respetan el orden
-    borrador → aprobada → liquidada.
-  - Los identificadores (código, RUC, cédula, número) no cambian después de crearse.
-- **Se devuelven copias de los slices** (`proforma.Items()`, `liquidacion.Lineas()`) para que quien llama no
-  pueda modificar el contenido interno.
-- **Excepción justificada:** `Totales` y `Linea` tienen campos públicos porque son **resultados de solo
-  lectura** que se entregan como copia; no tienen reglas que proteger.
-
-### 6. Manejo de errores
-
-Todas las operaciones que pueden fallar devuelven `error` y quien las llama lo revisa. Se usan tres técnicas:
-
-1. **Errores centinela** por paquete (`ErrDuplicado`, `ErrNoEncontrado`, `ErrDatoInvalido`,
-   `ErrSinPermiso`, `ErrEstadoInvalido`…). Se envuelven con `fmt.Errorf("%w: ...", ErrX)` para agregar
-   detalle sin perder el error original, y se detectan con `errors.Is`.
-2. **Error personalizado** `inventario.StockInsuficienteError`: es un struct que implementa `Error()` y lleva
-   datos (código, disponible, solicitado). Con `errors.As` el programa recupera esos datos y calcula cuántas
-   unidades faltan comprar.
-3. **Operaciones atómicas**: si una entrega falla por stock, **no** se registra la guía ni avanza la
-   numeración. La liquidación calcula todo **antes** de cambiar el estado de la proforma.
-
-En `main`, la función genérica `debe[T]` detiene el programa si falla algo que debía funcionar, y la
-función `mostrar` imprime los casos que fallan a propósito.
-
-### 7. Interfaces y polimorfismo
-
-Hay **dos interfaces**, cada una con varias implementaciones. Ninguna se declara con "implements": en Go la
-implementación es **implícita**.
-
-**`inventario.Movimiento`**: cualquier documento que mueve stock.
+Las entidades del AA2 tienen **todos sus campos privados**, y `encoding/json` solo serializa campos exportados:
+`json.Marshal(producto)` devuelve `{}`. Para **no romper la encapsulación**, `api/dto.go` tiene 21 structs
+"planos" (DTO) con campos públicos y etiquetas que fijan el nombre en el JSON:
 
 ```go
-type Movimiento interface {
-    CodigoProducto() string
-    VariacionStock() int
+type ProductoJSON struct {
+    Codigo      string  `json:"codigo"`
+    Descripcion string  `json:"descripcion"`
+    Precio      float64 `json:"precio"`
+    Stock       int     `json:"stock"`
 }
 ```
 
-| Implementación | `VariacionStock()` |
+Se llenan con los **getters** del AA2 (`aProductoJSON(p)` usa `p.Codigo()`, `p.Precio()`…). Es la misma
+excepción justificada que `Totales` y `Linea` en el AA2: son resultados de solo lectura que se entregan como
+copia, sin reglas que proteger.
+
+Además:
+- `DisallowUnknownFields`: un `"precioo"` mal escrito da 400 en vez de ignorarse.
+- El `PUT` de producto **no acepta stock**: en el AA2 el stock no tiene setter y solo cambia con
+  `bodega.Aplicar(movimiento)`; en la web, igual.
+- Las listas vacías salen como `[]` y no `null`; `omitempty` hace que `faltante` solo aparezca si falta stock.
+
+### 4. Concurrencia
+
+`net/http` atiende **cada solicitud en su propia goroutine**, y todas comparten los maps y slices de los
+contenedores del AA2, que no son seguros para uso concurrente. `Sistema` los protege con **un `sync.RWMutex`**:
+
+| Decisión | Por qué |
 |---|---|
-| `*entregas.GuiaRemision` | `-unidades` (sale de bodega) |
-| `*devoluciones.NotaDevolucion` | `+unidades`, o `0` si es defectuoso (no vuelve a la venta) |
+| `RLock` en las consultas, `Lock` en los cambios | Muchas lecturas pueden ir a la vez; una escritura nunca se mezcla con otra ni con una lectura. |
+| **Un solo candado** para todo el sistema | Una entrega lee la proforma, revisa lo despachado y descuenta stock de la bodega. Con un candado la operación completa es atómica y no hay interbloqueo por tomar candados en distinto orden. |
+| Leer el JSON **antes** de tomar el candado | El candado se retiene el menor tiempo posible. |
+| Convertir a DTO **dentro** del candado | Nadie cambia el objeto mientras se copia. |
+| `atomic.Int64` para contar solicitudes | Se incrementa en cada solicitud sin tomar el candado. |
+| Canales en `main` y `cmd/carga` | `main` espera Ctrl+C por un canal para apagar con `Shutdown`; la carga cierra un canal para que todas las goroutines arranquen al mismo instante. |
 
-`bodega.Aplicar(m Movimiento)` es **un solo método** que funciona con los dos documentos. Si mañana se
-agrega un "ajuste por inventario físico", basta con que tenga esos dos métodos.
+### 5. Manejo de errores
 
-**`reportes.Documento`**: cualquier documento del proyecto.
+Se reutilizan las tres técnicas del AA2:
 
-```go
-type Documento interface {
-    Numero() string
-    Detalle() string
-}
-```
+1. **Errores centinela** → código HTTP con `errors.Is`, en una sola función (`codigoHTTP`):
 
-La implementan **cuatro tipos de cuatro paquetes distintos**: `*proformas.Proforma`,
-`*entregas.GuiaRemision`, `*devoluciones.NotaDevolucion` y `*liquidacion.Liquidacion`.
-`reportes.Historial([]Documento)` los recorre todos en un mismo slice y cada uno se describe con su propio
-`Detalle()`.
+   | Código | Cuándo | Error del AA2 |
+   |---|---|---|
+   | 400 | JSON mal formado o dato inválido | `ErrDatoInvalido` de cada paquete, `ErrJSONInvalido` |
+   | 401 | Falta la cabecera `X-Usuario` | `ErrSinUsuario` |
+   | 403 | El rol no tiene permiso, o el usuario no existe o está inactivo | `usuarios.ErrSinPermiso` |
+   | 404 | No existe | `ErrNoEncontrado`, `ErrNoEncontrada` |
+   | 409 | Ya existe, o la proforma ya se liquidó | `ErrDuplicado`, `ErrYaLiquidada` |
+   | 422 | La regla de negocio lo impide | `ErrEstadoInvalido`, `ErrExcedePendiente`, `ErrExcedeObra`, `*StockInsuficienteError` |
 
-Las interfaces se definen **en el paquete que las usa** (`inventario` usa `Movimiento`, `reportes` usa
-`Documento`), no en el que las implementa. Es la costumbre en Go y además evita ciclos de importación.
+2. **Error personalizado** `*inventario.StockInsuficienteError`: con `errors.As` se recuperan sus datos y la
+   respuesta incluye cuántas unidades faltan comprar:
 
-También se implementan interfaces de la biblioteca estándar: `fmt.Stringer` (`Producto`, `Usuario`,
-`Cliente`, `Estado`) y `error` (`StockInsuficienteError`).
+   ```json
+   { "error": "entregas: no se emitió la guía para PF-0002: inventario: stock insuficiente de DR-60 (disponible 15, solicitado 40)",
+     "faltante": { "codigo": "DR-60", "disponible": 15, "solicitado": 40, "a_comprar": 25 } }
+   ```
+
+3. **Operaciones atómicas**: si una entrega falla, no se emite la guía ni se mueve el stock (AA2), y el `PUT`
+   valida todo antes de cambiar algo.
+
+### 6. Interfaces y polimorfismo
+
+- `reportes.Documento`: el servicio de historial junta en un solo `[]reportes.Documento` la proforma, las guías,
+  las notas y la liquidación, y cada una se describe con su propio `Detalle()`.
+- `inventario.Movimiento`: `bodega.Aplicar` sigue recibiendo guías y notas por igual.
+- `http.Handler`: los middleware `conPermiso` y `conRegistro` reciben y devuelven esta interfaz de la
+  biblioteca estándar, y `grabadorEstado` **incrusta** `http.ResponseWriter` (composición) y solo redefine
+  `WriteHeader`.
 
 ---
+
+## Pruebas
+
+```
+$ go test -race ./...
+ok   highlights/api
+ok   highlights/clientes
+ok   highlights/inventario
+ok   highlights/liquidacion
+ok   highlights/proformas
+ok   highlights/usuarios
+```
+
+29 funciones de prueba, **85 casos** contando subpruebas:
+
+- **Unitarias** (`go test`): constructores y setters que validan, permisos por rol, usuario desactivado,
+  numeración sin huecos, precio congelado, copia defensiva de `Items()`, IVA, stock insuficiente con
+  `errors.As`, y el flujo completo del dominio con los valores del AA2 (a facturar $3 692,65).
+- **Servicios** (`net/http/httptest`): 30 casos con el código esperado (200, 201, 400, 401, 403, 404, 405, 409).
+- **Aceptación**: «crear un producto y luego consultarlo», «proyecto completo hasta facturar», «stock
+  insuficiente sugiere compra».
+- **Concurrencia** (`-race`): 100 entregas simultáneas con 15 en stock → exactamente 15 aceptadas, stock 0,
+  guías GR-0001…GR-0015 sin duplicados; 50 proformas simultáneas sin números repetidos; lecturas y escrituras
+  mezcladas sin carreras.
+
+Los errores encontrados están en [`docs/bitacora-errores.md`](docs/bitacora-errores.md).
 
 ## Salida de la demostración (resumen)
 
 ```
-PF-0001 - Oficinas Torre Norte (cliente Constructora Andina S.A.) - estado: liquidada
-  Código     Cotiz.  Entreg.  Devuel.     Neto
-  DL-12W        120      120       10      110
-  TL-40W         30       30        2       28
-  Cotizado:  $  4002.00
-  A FACTURAR $  3692.65
-  Diferencia $   309.35
-
-=== Casos que deben fallar ===
-✓ Precio negativo → inventario: dato inválido: el precio de DL-12W debe ser > 0 (recibido -5.00)
-✓ Stock insuficiente → entregas: no se emitió la guía para PF-0002: inventario: stock insuficiente de DR-60 (disponible 15, solicitado 40)
-   faltan 25 unidades de DR-60 → generar orden de compra
-✓ Bodega intenta liquidar → usuarios: sin permiso: Rommel (bodega) no puede usar "liquidacion"
-✓ Liquidar dos veces → liquidacion: proformas: operación no permitida en este estado: PF-0001 está liquidada
-...
+$ go run ./cmd/carga -n 200
+PF-0001 aprobada: 200 drivers DR-60 cotizados, stock en bodega: 15
+Lanzando 200 entregas y 200 consultas AL MISMO TIEMPO…
+   200 × consulta → 200 OK
+    15 × entrega  → 201 Created
+   185 × entrega  → 422 Unprocessable Entity
+400 solicitudes en 106ms
+Stock final DR-60: 0 (nunca negativo)
+Guías emitidas: 15, números únicos: 15
+RESULTADO: datos consistentes, sin corrupción
 ```
 
-## Avance funcional respecto al AA1
+## Diagrama de clases
 
-Funcionan las 8 funcionalidades definidas en el AA1: inventario, usuarios y permisos, clientes, proformas,
-entregas, devoluciones, liquidación y reportes. Además se agregaron:
-- Devoluciones por producto **defectuoso** que no regresan al stock.
-- Detección de **stock insuficiente** con datos para generar una orden de compra.
-- **Historial** de todos los documentos del proyecto.
-- Usuarios **desactivables**.
+![Diagrama de clases](docs/diagrama-clases.png)
+
+## Avance funcional respecto al AA2
+
+Las 8 funcionalidades del AA2 están disponibles como servicios web. Además se agregaron:
+- **Permisos en cada operación** según el rol de quien la pide (en el AA2 solo se revisaba la liquidación).
+- **Respuesta con lo que falta comprar** cuando no alcanza el stock.
+- **Liquidaciones guardadas** para consultarlas después, y bloqueo de una segunda liquidación (409).
+- **Contador de solicitudes** y **log** de cada solicitud con su código y tiempo.
+- **Pruebas automatizadas** (el AA2 solo tenía la demostración por consola).
 
 ## Alcance
 
-- Datos en memoria; se pierden al cerrar el programa.
-- Solo biblioteca estándar (`fmt`, `errors`, `sort`, `strings`, `log`).
-- Para la evaluación final, los contenedores (`Bodega`, `Cartera`, `Registro`…) serán la base de los
-  servicios web.
+- Datos en memoria; se pierden al apagar el servidor.
+- Solo biblioteca estándar (`net/http`, `encoding/json`, `sync`, `sync/atomic`, `testing`, `httptest`…).
+- `X-Usuario` identifica al usuario, pero no es autenticación real (no hay contraseña ni token).
